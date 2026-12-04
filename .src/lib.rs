@@ -27,13 +27,16 @@
 //! (ADR-0019, amendment 2026-11-11).
 
 pub mod account;
+pub mod admit;
 pub mod broker;
 pub mod circumstance;
 pub mod claims;
 pub mod clock;
 pub mod conclusion;
 pub mod handshake;
+pub mod mechanism;
 pub mod peer_credentials;
+pub mod present;
 pub mod replay;
 pub mod secret;
 pub mod store;
@@ -48,6 +51,7 @@ pub use circumstance::Circumstance;
 pub use conclusion::Conclusion;
 pub use handshake::Handshake;
 pub use peer_credentials::PeerCredentials;
+pub use present::{Presenter, Presenters};
 
 use context::{AuthenticatedIdentity, Verified};
 use identify::Presented;
@@ -356,7 +360,8 @@ pub fn authenticate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::mechanism;
+    use crate::mechanism;
+    use xcore::mechanism::stand_in;
 
     struct Always(Mechanism, Verified);
 
@@ -613,10 +618,10 @@ mod tests {
         // ADR-0019 clause 2. The claim is "nobody", it is verified as such, and
         // authorization then decides whether nobody may post here.
         let identity = authenticate(
-            &Acceptance::closed().accepting(&mechanism::anonymous()),
-            &[&Always(mechanism::anonymous(), Verified::Proven)],
+            &Acceptance::closed().accepting(&stand_in::anonymous()),
+            &[&Always(stand_in::anonymous(), Verified::Proven)],
             &registry(),
-            &Presented::inferred(mechanism::anonymous(), ""),
+            &Presented::inferred(stand_in::anonymous(), ""),
         )
         .expect("accepted");
 
@@ -628,10 +633,10 @@ mod tests {
         // X12 over a drop folder. It passes the gate and it does not pretend to
         // have been proven.
         let identity = authenticate(
-            &Acceptance::closed().accepting(&mechanism::edi_x12_interchange()),
-            &[&Always(mechanism::edi_x12_interchange(), Verified::Claimed)],
+            &Acceptance::closed().accepting(&stand_in::edi_x12_interchange()),
+            &[&Always(stand_in::edi_x12_interchange(), Verified::Claimed)],
             &registry(),
-            &Presented::detected(mechanism::edi_x12_interchange(), "ISA06=PARTYX"),
+            &Presented::detected(stand_in::edi_x12_interchange(), "ISA06=PARTYX"),
         )
         .expect("accepted");
 
@@ -643,18 +648,18 @@ mod tests {
         // The owner, 2026-11-10: a Party only from what the sender proved.
         // The same registered value, claimed, names nobody; a location that
         // takes named Parties only refuses it rather than letting it in.
-        let isa06 = || Presented::detected(mechanism::edi_x12_interchange(), "ISA06=PARTYX");
+        let isa06 = || Presented::detected(stand_in::edi_x12_interchange(), "ISA06=PARTYX");
         let registry = Registry(vec![(
             PartyId::new(5),
             "edi-x12-interchange",
             Purpose::Receive,
             "ISA06=PARTYX",
         )]);
-        let accepting = || Acceptance::closed().accepting(&mechanism::edi_x12_interchange());
+        let accepting = || Acceptance::closed().accepting(&stand_in::edi_x12_interchange());
         let gate = |verdict, acceptance: &Acceptance| {
             authenticate(
                 acceptance,
-                &[&Always(mechanism::edi_x12_interchange(), verdict)],
+                &[&Always(stand_in::edi_x12_interchange(), verdict)],
                 &registry,
                 &isa06(),
             )

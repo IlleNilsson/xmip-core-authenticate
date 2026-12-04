@@ -6,9 +6,9 @@ use identify::Presented;
 use identify::evidence::PRINCIPAL_USER;
 use identify::principal::UserPrincipalName;
 use xcore::Mechanism;
-use xcore::mechanism::USERNAME;
 
 use crate::AuthenticateError;
+use crate::mechanism::USERNAME;
 
 /// Refuse a claim a verifier of a user's password does not read: one filed
 /// under `own`, or a bare user name the first gate filed under
@@ -59,7 +59,8 @@ pub fn same_account(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::mechanism;
+    use crate::mechanism;
+    use xcore::{Assurance::Authenticates, IdentityClass::SharedSecret, Layer::Transport};
 
     fn claim(value: &str) -> Presented {
         Presented::passed(mechanism::username(), value)
@@ -67,9 +68,16 @@ mod tests {
 
     #[test]
     fn a_password_verifier_reads_its_own_claim_and_a_bare_user_name_only() {
-        let ldap = mechanism::ldap();
+        // A verifier of its own, as `ldap` is: declared by its module alone.
+        let ldap = Mechanism::declare(
+            "ldap-module",
+            "ldap",
+            SharedSecret,
+            Transport,
+            Authenticates,
+        );
         assert!(user_claim(&claim("jane"), &ldap).is_ok());
-        assert!(user_claim(&Presented::passed(mechanism::ldap(), "jane"), &ldap).is_ok());
+        assert!(user_claim(&Presented::passed(ldap.clone(), "jane"), &ldap).is_ok());
         let other = user_claim(&Presented::passed(mechanism::bearer(), "jane"), &ldap)
             .expect_err("another mechanism's claim");
         assert!(other.message.contains("'bearer'"), "{other}");

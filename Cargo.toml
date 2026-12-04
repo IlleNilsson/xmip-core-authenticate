@@ -21,6 +21,9 @@ asn1 = { workspace = true }
 codec = { workspace = true }
 # The NTLM message layout, whose failures this crate's error takes with `From`.
 ntlm = { workspace = true }
+# What a presenter says carries the secret or what proves it, and is zeroed
+# as it is dropped (`present::Said`), as xcore zeroes a secret.
+zeroize = "1"
 
 # X.509, shared by `certificate` and `mutual-tls` (ADR-0044) and off unless a
 # technology asks for it, so the sixteen that do not never carry a chain
@@ -58,5 +61,7 @@ mint = ["x509", "dep:rcgen", "dep:time"]
 # The crate tests its own x509 module: a dev-dependency on itself is how
 # Cargo turns a feature on for the tests and for nothing else.
 xmip-core-authenticate = { path = ".", features = ["mint", "x509-alt"] }
+# The mechanisms a test stands in with, which no module declares.
+xcore = { workspace = true, features = ["test-support"] }
 
 [lints]

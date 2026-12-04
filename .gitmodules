@@ -52,3 +52,18 @@
 [submodule "xmip-core-authenticate-windows"]
 	path = windows
 	url = https://github.com/IlleNilsson/xmip-core-authenticate-windows.git
+[submodule "xmip-core-authenticate-aws-sigv4"]
+	path = aws-sigv4
+	url = https://github.com/IlleNilsson/xmip-core-authenticate-aws-sigv4.git
+[submodule "xmip-core-authenticate-azure-sas"]
+	path = azure-sas
+	url = https://github.com/IlleNilsson/xmip-core-authenticate-azure-sas.git
+[submodule "xmip-core-authenticate-azure-shared-key"]
+	path = azure-shared-key
+	url = https://github.com/IlleNilsson/xmip-core-authenticate-azure-shared-key.git
+[submodule "xmip-core-authenticate-mysql-native-password"]
+	path = mysql-native-password
+	url = https://github.com/IlleNilsson/xmip-core-authenticate-mysql-native-password.git
+[submodule "xmip-core-authenticate-caching-sha2-password"]
+	path = caching-sha2-password
+	url = https://github.com/IlleNilsson/xmip-core-authenticate-caching-sha2-password.git

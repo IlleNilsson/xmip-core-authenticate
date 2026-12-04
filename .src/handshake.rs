@@ -19,8 +19,9 @@ use context::Verified;
 use context::property::TLS_HANDSHAKE_VERIFIED as VERIFIED;
 use identify::Presented;
 use identify::evidence::MUTUAL_TLS_HANDSHAKE;
-use xcore::{Mechanism, mechanism};
+use xcore::Mechanism;
 
+use crate::mechanism;
 use crate::{AuthenticateError, Authenticator};
 
 /// The handshake's authenticator: proven where the transport says its

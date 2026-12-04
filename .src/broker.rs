@@ -21,8 +21,9 @@ use context::Verified;
 use context::property::{BROKER, TLS_HANDSHAKE_VERIFIED as VERIFIED};
 use identify::Presented;
 use identify::evidence::BROKER_CONNECTION;
-use xcore::{Established, Mechanism, mechanism};
+use xcore::{Established, Mechanism};
 
+use crate::mechanism;
 use crate::{AuthenticateError, Authenticator};
 
 /// The `broker` authenticator.

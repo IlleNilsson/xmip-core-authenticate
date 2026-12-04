@@ -24,8 +24,9 @@
 
 use context::Verified;
 use identify::Presented;
-use xcore::{Established, Mechanism, mechanism};
+use xcore::{Established, Mechanism};
 
+use crate::mechanism;
 use crate::{AuthenticateError, Authenticator};
 
 /// The `circumstance` authenticator.

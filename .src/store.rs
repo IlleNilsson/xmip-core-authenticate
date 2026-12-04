@@ -2,8 +2,8 @@
 //!
 //! ADR-0050 section 6: `password`, `basic`, `digest` and `scram` verify
 //! against one store, and the store is the capability's so that none of them
-//! depends on another (ADR-0044). One entry per username, and what the entry
-//! holds is a SCRAM-SHA-256 verifier as RFC 7677 and PostgreSQL keep it —
+//! depends on another (ADR-0044). One entry per username and hash, and what
+//! the entry holds is a SCRAM verifier as RFC 7677 and PostgreSQL keep it —
 //! the salt, the iteration count, the `StoredKey` and the `ServerKey` — and
 //! never the password or the salted password. A password is checked by
 //! deriving the salted password with PBKDF2-HMAC-SHA256, taking the
@@ -12,25 +12,35 @@
 //! reads the store can therefore verify nobody and impersonate nobody, which
 //! is the property RFC 5802 section 9 asks of a server's storage.
 //!
+//! **One hash a verifier, SHA-256 the password's.** A user is enrolled
+//! under SHA-256, which `password` and `basic` check; one SCRAM-SHA-512
+//! serves, as a Kafka broker's, is enrolled under SHA-512 beside it
+//! ([`CredentialStore::insert_under`]), since a verifier of one hash proves
+//! nothing of another (2026-12-03).
+//!
 //! Digest cannot share the verifier: RFC 7616's `HA1` is a hash of the
 //! password itself, per realm and per algorithm, so the store keeps `HA1`
 //! beside the verifier for the realms a user was enrolled in — as `htdigest`
 //! files do — and computes the SHA-256 one itself.
 //!
-//! The hashes are the estate's one SHA-256, HMAC and PBKDF2
-//! (`codec::digest`), which the `scram` verifier computes a client
-//! signature with too; until 2026-11-13 they were written here, public for
-//! it. [`salted_password`] is public because a test plays the client.
+//! The hashes are the estate's one SHA family, HMAC and PBKDF2
+//! (`codec::digest`), picked by [`Sha`]. The keys RFC 5802 section 3
+//! derives from a password are derived here once ([`salted_password_under`],
+//! [`client_key`], [`server_key`]), and the `scram` technology computes a
+//! client's proof and checks one with them, both sides. Until 2026-12-03
+//! they were SHA-256 alone. [`salted_password`] is public because a test
+//! plays the client.
 
-use codec::digest::{hmac_sha256, pbkdf2_hmac_sha256, sha256};
+use codec::digest::{Sha, pbkdf2_hmac_sha256, sha256};
 use codec::{constant_time, hex, random};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The iteration count a store derives with unless configured otherwise.
 /// OWASP's 2023 figure for PBKDF2-HMAC-SHA256; a test uses far fewer.
 pub const DEFAULT_ITERATIONS: u32 = 600_000;
 
-/// The width of every key and hash here: SHA-256's.
+/// The width of a SHA-256 key and hash: a password's verifier's, and a
+/// held secret's hash (`crate::secret`).
 pub const KEY_LENGTH: usize = 32;
 
 /// The width of an enrollment's salt, drawn from the operating system's
@@ -51,47 +61,85 @@ pub fn salted_password(password: &[u8], salt: &[u8], iterations: u32) -> [u8; KE
     salted
 }
 
-/// What the store holds for one username: RFC 5802 section 3's four values.
+/// `SaltedPassword := Hi(password, salt, i)` under `sha`: PBKDF2 under its
+/// HMAC, one block of its length. Zero iterations are taken as one.
+#[must_use]
+pub fn salted_password_under(sha: Sha, password: &[u8], salt: &[u8], iterations: u32) -> Vec<u8> {
+    let mut salted = vec![0; sha.length()];
+    sha.pbkdf2(password, salt, iterations, &mut salted);
+    salted
+}
+
+/// `ClientKey := HMAC(SaltedPassword, "Client Key")`.
+#[must_use]
+pub fn client_key(sha: Sha, salted: &[u8]) -> Vec<u8> {
+    sha.hmac(salted, b"Client Key")
+}
+
+/// `ServerKey := HMAC(SaltedPassword, "Server Key")`.
+#[must_use]
+pub fn server_key(sha: Sha, salted: &[u8]) -> Vec<u8> {
+    sha.hmac(salted, b"Server Key")
+}
+
+/// What the store holds for one username under one hash: RFC 5802 section
+/// 3's four values.
 ///
 /// `StoredKey = H(HMAC(SaltedPassword, "Client Key"))` and
 /// `ServerKey = HMAC(SaltedPassword, "Server Key")`, where
 /// `SaltedPassword = PBKDF2(password, salt, iterations)`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Verifier {
+    sha: Sha,
     salt: Vec<u8>,
     iterations: u32,
-    stored_key: [u8; KEY_LENGTH],
-    server_key: [u8; KEY_LENGTH],
+    stored_key: Vec<u8>,
+    server_key: Vec<u8>,
 }
 
 impl Verifier {
-    /// Derive from a password. The password is not kept.
+    /// Derive a SHA-256 verifier from a password. The password is not kept.
     #[must_use]
     pub fn derive(password: &str, salt: &[u8], iterations: u32) -> Self {
-        let salted = salted_password(password.as_bytes(), salt, iterations);
-        let client_key = hmac_sha256(&salted, b"Client Key");
+        Self::derive_under(Sha::Sha256, password, salt, iterations)
+    }
+
+    /// Derive a verifier under `sha` from a password. The password is not
+    /// kept.
+    #[must_use]
+    pub fn derive_under(sha: Sha, password: &str, salt: &[u8], iterations: u32) -> Self {
+        let salted = salted_password_under(sha, password.as_bytes(), salt, iterations);
         Self {
+            sha,
             salt: salt.to_vec(),
             iterations,
-            stored_key: sha256(&client_key),
-            server_key: hmac_sha256(&salted, b"Server Key"),
+            stored_key: sha.digest(&client_key(sha, &salted)),
+            server_key: server_key(sha, &salted),
         }
     }
 
-    /// From the four values as configuration holds them.
+    /// From the four values as configuration holds them, under `sha`.
     #[must_use]
     pub fn from_keys(
+        sha: Sha,
         salt: &[u8],
         iterations: u32,
-        stored_key: [u8; KEY_LENGTH],
-        server_key: [u8; KEY_LENGTH],
+        stored_key: &[u8],
+        server_key: &[u8],
     ) -> Self {
         Self {
+            sha,
             salt: salt.to_vec(),
             iterations,
-            stored_key,
-            server_key,
+            stored_key: stored_key.to_vec(),
+            server_key: server_key.to_vec(),
         }
+    }
+
+    /// The hash it was derived under.
+    #[must_use]
+    pub const fn sha(&self) -> Sha {
+        self.sha
     }
 
     #[must_use]
@@ -105,12 +153,12 @@ impl Verifier {
     }
 
     #[must_use]
-    pub const fn stored_key(&self) -> &[u8; KEY_LENGTH] {
+    pub fn stored_key(&self) -> &[u8] {
         &self.stored_key
     }
 
     #[must_use]
-    pub const fn server_key(&self) -> &[u8; KEY_LENGTH] {
+    pub fn server_key(&self) -> &[u8] {
         &self.server_key
     }
 
@@ -118,20 +166,21 @@ impl Verifier {
     /// once the derivation is done.
     #[must_use]
     pub fn matches(&self, password: &str) -> bool {
-        let salted = salted_password(password.as_bytes(), &self.salt, self.iterations);
-        let client_key = hmac_sha256(&salted, b"Client Key");
-        constant_time::equal(&sha256(&client_key), &self.stored_key)
+        let salted =
+            salted_password_under(self.sha, password.as_bytes(), &self.salt, self.iterations);
+        self.proves(&client_key(self.sha, &salted))
     }
 
     /// Whether `client_key` — recovered from a SCRAM `ClientProof` — is the
     /// one behind the `StoredKey`.
     #[must_use]
     pub fn proves(&self, client_key: &[u8]) -> bool {
-        constant_time::equal(&sha256(client_key), &self.stored_key)
+        constant_time::equal(&self.sha.digest(client_key), &self.stored_key)
     }
 }
 
-/// Salted verifiers keyed by username, and `HA1` per realm for Digest.
+/// Salted verifiers keyed by username and hash, and `HA1` per realm for
+/// Digest.
 ///
 /// Built from configuration through [`CredentialStore::from_entries`] or
 /// [`CredentialStore::insert_verifier`]; the first derives, the second takes
@@ -140,7 +189,7 @@ impl Verifier {
 #[derive(Debug)]
 pub struct CredentialStore {
     iterations: u32,
-    verifiers: HashMap<String, Verifier>,
+    verifiers: HashMap<(String, Sha), Verifier>,
     ha1: HashMap<(String, String, String), String>,
     /// Verified against when the username is unknown, so that an unknown
     /// name costs the same time as a wrong password.
@@ -191,42 +240,65 @@ impl CredentialStore {
         self.iterations
     }
 
-    /// Enroll a password under a fresh salt. A second enrollment of the same
-    /// name replaces the first.
+    /// Enroll a password under SHA-256 and a fresh salt. A second enrollment
+    /// of the same name replaces the first.
     pub fn insert(&mut self, username: &str, password: &str) {
+        self.insert_under(Sha::Sha256, username, password);
+    }
+
+    /// Enroll a password under `sha` and a fresh salt: SHA-512 for a
+    /// SCRAM-SHA-512 exchange, beside the SHA-256 one a password checks.
+    pub fn insert_under(&mut self, sha: Sha, username: &str, password: &str) {
         let salt = random::array::<SALT_LENGTH>();
-        self.insert_verifier(username, Verifier::derive(password, &salt, self.iterations));
+        let verifier = Verifier::derive_under(sha, password, &salt, self.iterations);
+        self.insert_verifier(username, verifier);
     }
 
-    /// Enroll a verifier derived elsewhere.
+    /// Enroll a verifier derived elsewhere, under its hash.
     pub fn insert_verifier(&mut self, username: &str, verifier: Verifier) {
-        self.verifiers.insert(username.to_string(), verifier);
+        self.verifiers
+            .insert((username.to_string(), verifier.sha()), verifier);
     }
 
-    /// The verifier enrolled under `username`, for a SCRAM exchange.
+    /// The SHA-256 verifier enrolled under `username`.
     #[must_use]
     pub fn verifier(&self, username: &str) -> Option<&Verifier> {
-        self.verifiers.get(username)
+        self.verifier_under(Sha::Sha256, username)
     }
 
-    /// Whether `username` is enrolled.
+    /// The verifier enrolled under `username` and `sha`, for a SCRAM
+    /// exchange of that hash.
+    #[must_use]
+    pub fn verifier_under(&self, sha: Sha, username: &str) -> Option<&Verifier> {
+        self.verifiers.get(&(username.to_string(), sha))
+    }
+
+    /// Whether `username` is enrolled under any hash.
     #[must_use]
     pub fn contains(&self, username: &str) -> bool {
-        self.verifiers.contains_key(username)
+        self.verifiers
+            .keys()
+            .any(|(enrolled, _)| enrolled == username)
     }
 
-    /// The usernames enrolled, in no order.
+    /// The usernames enrolled, each once, in order.
     pub fn usernames(&self) -> impl Iterator<Item = &str> {
-        self.verifiers.keys().map(String::as_str)
+        let names: BTreeSet<&str> = self
+            .verifiers
+            .keys()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.into_iter()
     }
 
-    /// Whether `password` is the one enrolled under `username`.
+    /// Whether `password` is the one enrolled under `username`, by its
+    /// SHA-256 verifier.
     ///
     /// Takes the same time for an unknown name as for a wrong password, so
     /// the store does not say which names it knows.
     #[must_use]
     pub fn verify(&self, username: &str, password: &str) -> bool {
-        match self.verifiers.get(username) {
+        match self.verifier(username) {
             Some(verifier) => verifier.matches(password),
             None => {
                 let _ = self.decoy.matches(password);
@@ -273,6 +345,7 @@ impl CredentialStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codec::digest::hmac_sha256;
 
     const ITERATIONS: u32 = 4096;
 
@@ -287,6 +360,10 @@ mod tests {
         assert_eq!(
             hex::encode(&salted_password(b"password", b"salt", 1)),
             "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        assert_eq!(
+            salted_password_under(Sha::Sha256, b"password", b"salt", 4096),
+            derived
         );
     }
 
@@ -339,10 +416,11 @@ mod tests {
     fn a_verifier_from_configuration_verifies_as_a_derived_one_does() {
         let derived = Verifier::derive("pencil", b"0123456789abcdef", ITERATIONS);
         let configured = Verifier::from_keys(
+            Sha::Sha256,
             b"0123456789abcdef",
             ITERATIONS,
-            *derived.stored_key(),
-            *derived.server_key(),
+            derived.stored_key(),
+            derived.server_key(),
         );
         let mut store = CredentialStore::with_iterations(ITERATIONS);
         store.insert_verifier("alice", configured);
@@ -351,11 +429,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sha_512_verifier_stands_beside_the_sha_256_one_a_password_checks() {
+        let mut store = CredentialStore::with_iterations(ITERATIONS);
+        store.insert_under(Sha::Sha512, "alice", "pencil");
+        assert!(!store.verify("alice", "pencil"), "no SHA-256 verifier yet");
+        assert!(store.contains("alice"));
+        store.insert("alice", "pencil");
+        assert!(store.verify("alice", "pencil"));
+        let longer = store
+            .verifier_under(Sha::Sha512, "alice")
+            .expect("enrolled");
+        assert_eq!((longer.sha(), longer.stored_key().len()), (Sha::Sha512, 64));
+        assert!(longer.matches("pencil") && !longer.matches("pen"));
+        assert_eq!(store.usernames().collect::<Vec<_>>(), ["alice"]);
+    }
+
+    #[test]
     fn a_client_key_proves_the_stored_key_it_hashes_to() {
         let verifier = Verifier::derive("pencil", b"salt", ITERATIONS);
         let salted = salted_password(b"pencil", b"salt", ITERATIONS);
         assert!(verifier.proves(&hmac_sha256(&salted, b"Client Key")));
         assert!(!verifier.proves(&hmac_sha256(&salted, b"Server Key")));
+        assert_eq!(
+            client_key(Sha::Sha256, &salted),
+            hmac_sha256(&salted, b"Client Key")
+        );
+        assert_eq!(
+            server_key(Sha::Sha256, &salted),
+            hmac_sha256(&salted, b"Server Key")
+        );
     }
 
     #[test]

@@ -23,8 +23,9 @@ use context::Verified;
 use context::property::TLS_HANDSHAKE_VERIFIED as VERIFIED;
 use identify::Presented;
 use identify::evidence::PEER_CREDENTIALS_SYSTEM;
-use xcore::{Established, Mechanism, mechanism};
+use xcore::{Established, Mechanism};
 
+use crate::mechanism;
 use crate::{AuthenticateError, Authenticator};
 
 /// The `peer-credentials` authenticator.

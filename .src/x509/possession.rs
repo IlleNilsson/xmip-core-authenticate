@@ -122,8 +122,8 @@ fn message_digest(signed: &[u8]) -> Result<Vec<u8>, AuthenticateError> {
 mod tests {
     use super::super::mint::{Authority, content_digest, signed_attributes};
     use super::*;
+    use crate::mechanism;
     use identify::evidence::CERTIFICATE_CHAIN;
-    use xcore::mechanism;
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
