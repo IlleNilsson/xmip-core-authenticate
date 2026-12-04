@@ -3,7 +3,7 @@ name = "xmip-core-authenticate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-authenticate"
+repository = "https://github.com/xmip-io/xmip-core-authenticate"
 description = "The Xmip authentication gate: verify a presented credential, resolve it to a Party."
 
 [lib]
